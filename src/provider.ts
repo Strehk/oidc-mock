@@ -2,7 +2,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { findClient, redirectUriAllowed, type MockClient, type MockConfig } from './config.js';
 import type { SigningKey } from './keys.js';
 import { loginPage, messagePage, newPasswordPage } from './pages.js';
-import { createAccountStore, SIGN_IN_LOG_KEY, type AccountStore } from './accounts.js';
+import { createAccountStore, FORGOT_PASSWORD_LOG_KEY, SIGN_IN_LOG_KEY, type AccountStore } from './accounts.js';
 import { handleManagementApi, json as plainJson, ManagementApiError, readJsonBody } from './managementApi.js';
 import { sign, verify, verifyAny, withoutReserved, type Grant } from './tokens.js';
 import { createHash, timingSafeEqual } from 'node:crypto';
@@ -285,11 +285,20 @@ export function createProvider({ config: getConfig, key }: ProviderOptions): Pro
 			return html(res, 403, loginPage({ config, params, error: reason }));
 		};
 		if (account.isSuspended) return refuse(`The account "${sub}" is suspended.`);
-		if (account.hasPassword && account.passwordExpired) {
+		// Logto's forgot-password flow, started with `first_screen=reset_password`, ends in a new
+		// password too; a sign-in follows it here rather than a second visit to the login page
+		const reset = params.first_screen === 'reset_password';
+		if (reset || (account.hasPassword && account.passwordExpired)) {
 			const newPassword = form.get('new_password');
-			if (!newPassword) return html(res, 200, newPasswordPage({ fields: [...form] }));
+			if (!newPassword) return html(res, 200, newPasswordPage({ fields: [...form], reset }));
+			account.hasPassword = true;
 			account.passwordExpired = false;
 			accounts.touch(account);
+			if (reset) {
+				accounts.record({
+					payload: { key: FORGOT_PASSWORD_LOG_KEY, result: 'Success', userId: sub, applicationId: params.client_id, userAgent }
+				});
+			}
 		}
 		const session = accounts.startSession({
 			account,

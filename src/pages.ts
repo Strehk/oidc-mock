@@ -164,7 +164,16 @@ export function messagePage(title: string, message: string) {
  * the mock checks no passwords, but the new one has to be entered, so the flow can be tested.
  * Posts the sign-in form again, with `new_password`.
  */
-export function newPasswordPage({ fields, error }: { fields: [string, string][]; error?: string }) {
+export function newPasswordPage({
+	fields,
+	error,
+	reset = false
+}: {
+	fields: [string, string][];
+	error?: string;
+	/** Asked for (Logto's `first_screen=reset_password`) rather than due. */
+	reset?: boolean;
+}) {
 	const hidden = fields
 		.filter(([name]) => name !== 'new_password')
 		.map(([name, value]) => `<input type="hidden" name="${escapeHtml(name)}" value="${escapeHtml(value)}">`)
@@ -172,7 +181,7 @@ export function newPasswordPage({ fields, error }: { fields: [string, string][];
 	return layout(
 		'Set a new password – oidc-mock',
 		`<h1>Set a new password</h1>
-<p class="meta">The password of this account has expired. Choose a new one to continue.</p>
+<p class="meta">${reset ? 'Choose a new password for this account. (Logto would send a verification code to its address first.)' : 'The password of this account has expired. Choose a new one to continue.'}</p>
 ${error ? `<div class="error">${escapeHtml(error)}</div>` : ''}
 <form method="post">
 	${hidden}

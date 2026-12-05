@@ -373,7 +373,9 @@ the mock (`client_credentials` at `/token`).
 | `GET /api/sign-in-exp`                                         | only `passwordExpiration`, following `password_expiration_policy`                 |
 
 Signing in follows the account: a suspended account is refused (and logged as a failed sign-in),
-and an expired password shows a “Set a new password” page before the redirect. Each sign-in
+and an expired password shows a “Set a new password” page before the redirect. So does an
+authorization request with Logto's `first_screen=reset_password` (its forgot-password flow,
+without the verification code), logged as `Interaction.ForgotPassword.Submit`. Each sign-in
 starts a session and is logged with the browser's user agent.
 
 The `account` block of a user seeds it:

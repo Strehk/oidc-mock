@@ -67,6 +67,7 @@ export type LogEntry = {
 
 /** What the log calls a sign-in, as Logto does. */
 export const SIGN_IN_LOG_KEY = 'Interaction.SignIn.Submit';
+export const FORGOT_PASSWORD_LOG_KEY = 'Interaction.ForgotPassword.Submit';
 
 /** The newest entries the log keeps, so a long-running mock does not grow without bound. */
 const MAX_LOG_ENTRIES = 5000;

@@ -51,13 +51,18 @@ function api(path: string, init: { method?: string; body?: unknown; token?: stri
 }
 
 /** Signs `sub` in through the login page; `form` adds fields to the submission. */
-async function signIn(sub: string, form: Record<string, string> = {}) {
+async function signIn(
+	sub: string,
+	form: Record<string, string> = {},
+	extra: Record<string, string> = {}
+) {
 	const verifier = client.randomPKCECodeVerifier();
 	const authorizeUrl = client.buildAuthorizationUrl(config, {
 		redirect_uri: redirectUri,
 		scope: 'openid offline_access',
 		code_challenge: await client.calculatePKCECodeChallenge(verifier),
-		code_challenge_method: 'S256'
+		code_challenge_method: 'S256',
+		...extra
 	});
 	const html = await (await fetch(authorizeUrl)).text();
 	const params = html
@@ -182,6 +187,22 @@ describe('sign-in obeys the account', () => {
 		expect(second.tokens!.claims()!.sub).toBe('carol');
 		// once is enough
 		expect((await signIn('carol')).submit.status).toBe(302);
+	});
+});
+
+describe("Logto's forgot-password screen", () => {
+	test('first_screen=reset_password asks for a new password, then signs in and logs it', async () => {
+		const reset = { first_screen: 'reset_password', login_hint: 'alice@example.org' };
+		const first = await signIn('alice', {}, reset);
+		expect(first.submit.status).toBe(200);
+		expect(await first.submit.text()).toContain('Choose a new password');
+
+		const second = await signIn('alice', { new_password: 'Fresh-4321' }, reset);
+		expect(second.submit.status).toBe(302);
+		expect(second.tokens!.claims()!.sub).toBe('alice');
+
+		const logs = (await (await api('/logs?userId=alice')).json()) as { key: string }[];
+		expect(logs.map((log) => log.key)).toContain('Interaction.ForgotPassword.Submit');
 	});
 });
 

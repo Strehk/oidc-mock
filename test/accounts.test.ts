@@ -203,6 +203,10 @@ describe('password expiration policy', () => {
 			});
 			expect(res.status).toBe(400);
 			expect(((await res.json()) as { message: string }).message).toContain('not enabled');
+			const experience = await fetch(new URL('/api/sign-in-exp', strict.issuer), {
+				headers: { Authorization: `Bearer ${access_token}` }
+			});
+			expect(await experience.json()).toEqual({ passwordExpiration: { enabled: false } });
 		} finally {
 			await strict.close();
 		}

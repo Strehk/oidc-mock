@@ -370,6 +370,7 @@ the mock (`client_credentials` at `/token`).
 | `DELETE /api/users/{id}/identities/{target}`                   | unlinks a social login                                                            |
 | `GET` / `DELETE /api/users/{id}/sessions[/{sessionId}]`        | the sessions; a revoked session's refresh tokens stop working                     |
 | `GET /api/logs?userId=…&page=…&page_size=…`                    | the sign-in log, newest first, `Total-Number` header                              |
+| `GET /api/sign-in-exp`                                         | only `passwordExpiration`, following `password_expiration_policy`                 |
 
 Signing in follows the account: a suspended account is refused (and logged as a failed sign-in),
 and an expired password shows a “Set a new password” page before the redirect. Each sign-in

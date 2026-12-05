@@ -12,6 +12,7 @@ import type { MockConfig } from './config.js';
  * - `DELETE /users/{id}/identities/{target}`
  * - `GET /users/{id}/sessions`, `DELETE /users/{id}/sessions/{sessionId}`
  * - `GET /logs?userId=…&page=…&page_size=…`
+ * - `GET /sign-in-exp`, only its `passwordExpiration`
  *
  * The caller has already been checked for a bearer token.
  */
@@ -46,6 +47,14 @@ export async function handleManagementApi({
 }) {
 	const [collection, userId, sub, subId, ...rest] = route.path;
 	if (collection === 'logs' && userId === undefined && route.method === 'GET') return logs(accounts, route.url, res);
+	if (collection === 'sign-in-exp' && userId === undefined && route.method === 'GET') {
+		// the one setting account management depends on; Logto answers the whole sign-in experience
+		return json(res, 200, {
+			passwordExpiration: config.password_expiration_policy
+				? { enabled: true, validPeriodDays: 3650 }
+				: { enabled: false }
+		});
+	}
 	if (collection !== 'users' || !userId || rest.length) throw notFound(route);
 
 	const account = accounts.get(userId);

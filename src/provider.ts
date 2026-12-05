@@ -1,7 +1,9 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { findClient, redirectUriAllowed, type MockClient, type MockConfig } from './config.js';
 import type { SigningKey } from './keys.js';
-import { loginPage, messagePage } from './pages.js';
+import { loginPage, messagePage, newPasswordPage } from './pages.js';
+import { createAccountStore, SIGN_IN_LOG_KEY, type AccountStore } from './accounts.js';
+import { handleManagementApi, json as plainJson, ManagementApiError, readJsonBody } from './managementApi.js';
 import { sign, verify, verifyAny, withoutReserved, type Grant } from './tokens.js';
 import { createHash, timingSafeEqual } from 'node:crypto';
 
@@ -13,9 +15,10 @@ export type ProviderOptions = {
 
 export type HandleOptions = {
 	/**
-	 * Also serve the Logto-style Management API (`POST <base_path without /oidc>/api/subject-tokens`).
-	 * It lives outside `base_path`, so only the back channel turns it on – in the Vite middleware it
-	 * could shadow the app's own `/api` routes.
+	 * Also serve the Logto-style Management API under `<base_path without /oidc>/api`: subject tokens
+	 * for impersonation and account management (`managementApi.ts`). It lives outside `base_path`,
+	 * so only the back channel turns it on – in the Vite middleware it could shadow the app's own
+	 * `/api` routes.
 	 */
 	managementApi?: boolean;
 };
@@ -24,6 +27,8 @@ export type Provider = {
 	/** Handles the request if its path is below `base_path` and returns whether it did. */
 	handle(req: IncomingMessage, res: ServerResponse, options?: HandleOptions): Promise<boolean>;
 	metadata(): Record<string, unknown>;
+	/** The accounts behind the users, which the Management API changes and sign-in obeys. */
+	accounts: AccountStore;
 };
 
 class OAuthError extends Error {
@@ -61,6 +66,7 @@ export function createProvider({ config: getConfig, key }: ProviderOptions): Pro
 	 * remembering.
 	 */
 	const redeemedCodes = new Map<string, number>();
+	const accounts = createAccountStore(getConfig);
 
 	function metadata() {
 		const config = getConfig();
@@ -93,12 +99,13 @@ export function createProvider({ config: getConfig, key }: ProviderOptions): Pro
 		const config = getConfig();
 		const url = new URL(req.url ?? '/', 'http://oidc-mock');
 		const base = config.base_path;
-		const subjectTokens = options.managementApi && url.pathname === `${managementApiPath(base)}/subject-tokens`;
-		if (!subjectTokens && url.pathname !== base && !url.pathname.startsWith(base + '/')) return false;
+		const apiPrefix = `${managementApiPath(base)}/`;
+		const managementApi = options.managementApi && url.pathname.startsWith(apiPrefix);
+		if (!managementApi && url.pathname !== base && !url.pathname.startsWith(base + '/')) return false;
+		if (managementApi) return await serveManagementApi(config, req, res, url, url.pathname.slice(apiPrefix.length));
 		const path = url.pathname.slice(base.length) || '/';
 
 		try {
-			if (subjectTokens && req.method === 'POST') return await createSubjectToken(config, req, res);
 			if (req.method === 'OPTIONS') {
 				cors(res);
 				res.writeHead(204).end();
@@ -114,7 +121,7 @@ export function createProvider({ config: getConfig, key }: ProviderOptions): Pro
 				case 'GET /authorize':
 					return authorizeGet(config, url.searchParams, res);
 				case 'POST /authorize':
-					return await authorizePost(config, await readForm(req), res);
+					return await authorizePost(config, await readForm(req), res, req.headers["user-agent"]);
 				case 'POST /token':
 					return await token(config, req, await readForm(req), res);
 				case 'GET /userinfo':
@@ -143,6 +150,51 @@ export function createProvider({ config: getConfig, key }: ProviderOptions): Pro
 			console.error('[oidc-mock]', error);
 			return json(res, 500, { error: 'server_error', error_description: String(error) });
 		}
+	}
+
+	/** Logto's Management API: subject tokens and account management, behind an M2M bearer token. */
+	async function serveManagementApi(
+		config: MockConfig,
+		req: IncomingMessage,
+		res: ServerResponse,
+		url: URL,
+		path: string
+	) {
+		try {
+			if (path === 'subject-tokens' && req.method === 'POST') return await createSubjectToken(config, req, res);
+			if (!(await hasAccessToken(config, req))) {
+				res.setHeader('WWW-Authenticate', 'Bearer error="invalid_token"');
+				return plainJson(res, 401, { code: 'auth.unauthorized', message: 'Missing or invalid access token.' });
+			}
+			return await handleManagementApi({
+				config,
+				accounts,
+				route: {
+					method: req.method ?? 'GET',
+					path: path.split('/').filter(Boolean).map(decodeURIComponent),
+					url,
+					body: () => readJsonBody(req)
+				},
+				res
+			});
+		} catch (error) {
+			if (error instanceof ManagementApiError) {
+				return plainJson(res, error.status, { code: error.code, message: error.message });
+			}
+			if (error instanceof OAuthError) {
+				return json(res, error.status, { error: error.error, error_description: error.message });
+			}
+			console.error('[oidc-mock]', error);
+			return plainJson(res, 500, { code: 'unknown', message: String(error) });
+		}
+	}
+
+	async function hasAccessToken(config: MockConfig, req: IncomingMessage) {
+		const bearer = req.headers.authorization?.match(/^Bearer\s+(.+)$/i)?.[1] ?? '';
+		return verify(key, 'access', bearer, config.issuer).then(
+			() => true,
+			() => false
+		);
 	}
 
 	/** Checks client and redirect URI. Without both there is nowhere safe to send an error. */
@@ -176,7 +228,12 @@ export function createProvider({ config: getConfig, key }: ProviderOptions): Pro
 		return html(res, 200, loginPage({ config, params }));
 	}
 
-	async function authorizePost(config: MockConfig, form: URLSearchParams, res: ServerResponse) {
+	async function authorizePost(
+		config: MockConfig,
+		form: URLSearchParams,
+		res: ServerResponse,
+		userAgent: string | undefined
+	) {
 		let params: Record<string, string>;
 		try {
 			params = JSON.parse(form.get('params') ?? '');
@@ -219,8 +276,41 @@ export function createProvider({ config: getConfig, key }: ProviderOptions): Pro
 			preset = true;
 		}
 
+		// What the account at the provider says about signing in: suspended, or a new password due
+		const account = accounts.ensure(sub, claims);
+		const refuse = (reason: string) => {
+			accounts.record({
+				payload: { key: SIGN_IN_LOG_KEY, result: 'Error', error: reason, userId: sub, applicationId: params.client_id, userAgent }
+			});
+			return html(res, 403, loginPage({ config, params, error: reason }));
+		};
+		if (account.isSuspended) return refuse(`The account "${sub}" is suspended.`);
+		if (account.hasPassword && account.passwordExpired) {
+			const newPassword = form.get('new_password');
+			if (!newPassword) return html(res, 200, newPasswordPage({ fields: [...form] }));
+			account.passwordExpired = false;
+			accounts.touch(account);
+		}
+		const session = accounts.startSession({
+			account,
+			clientId: params.client_id!,
+			ttl: config.tokens.refresh_token_ttl,
+			userAgent
+		});
+		accounts.record({
+			payload: {
+				key: SIGN_IN_LOG_KEY,
+				result: 'Success',
+				userId: sub,
+				applicationId: params.client_id,
+				sessionId: session.id,
+				userAgent
+			}
+		});
+
 		const grant: Grant = {
 			sub,
+			sid: session.id,
 			claims: withoutReserved(claims),
 			preset,
 			client_id: params.client_id!,
@@ -329,6 +419,12 @@ export function createProvider({ config: getConfig, key }: ProviderOptions): Pro
 			if (grant.client_id !== client.client_id) {
 				throw new OAuthError('invalid_grant', 'The refresh token was issued to another client.');
 			}
+			if (grant.sid && accounts.isRevoked(grant.sid)) {
+				throw new OAuthError('invalid_grant', 'The session of the refresh token was revoked.');
+			}
+			if (accounts.get(grant.sub)?.isSuspended) {
+				throw new OAuthError('invalid_grant', `The account "${grant.sub}" is suspended.`);
+			}
 			// Edits in the YAML apply on the next refresh, not only on the next login.
 			if (grant.preset) {
 				const user = config.users.find((candidate) => candidate.sub === grant.sub);
@@ -395,10 +491,7 @@ export function createProvider({ config: getConfig, key }: ProviderOptions): Pro
 	 * mock (typically from `client_credentials`), like the real one needs an M2M token.
 	 */
 	async function createSubjectToken(config: MockConfig, req: IncomingMessage, res: ServerResponse) {
-		const bearer = req.headers.authorization?.match(/^Bearer\s+(.+)$/i)?.[1] ?? '';
-		try {
-			await verify(key, 'access', bearer, config.issuer);
-		} catch {
+		if (!(await hasAccessToken(config, req))) {
 			res.setHeader('WWW-Authenticate', 'Bearer error="invalid_token"');
 			return json(res, 401, { error: 'invalid_token', error_description: 'Missing or invalid access token.' });
 		}
@@ -549,7 +642,7 @@ export function createProvider({ config: getConfig, key }: ProviderOptions): Pro
 		for (const [jti, exp] of redeemedCodes) if (exp < now) redeemedCodes.delete(jti);
 	}
 
-	return { handle, metadata };
+	return { handle, metadata, accounts };
 }
 
 /** RFC 8707 `resource` (what Logto uses) or RFC 8693 `audience` – the access token's `aud`. */

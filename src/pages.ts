@@ -51,7 +51,7 @@ h1 { font-size: 18px; margin: 0 0 4px; }
 details { margin-top: 20px; border-top: 1px solid var(--border); padding-top: 16px; }
 summary { cursor: pointer; color: var(--muted); font-size: 14px; }
 label { display: block; font-size: 13px; color: var(--muted); margin: 14px 0 4px; }
-input[type=text], textarea {
+input[type=text], input[type=password], textarea {
 	width: 100%; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--border);
 	background: var(--code); color: inherit; font: 13px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace;
 }
@@ -157,4 +157,28 @@ ${custom}
 
 export function messagePage(title: string, message: string) {
 	return layout(`${title} – oidc-mock`, `<h1>${escapeHtml(title)}</h1><p class="meta">${escapeHtml(message)}</p>`);
+}
+
+/**
+ * Asked instead of signing in when the account's password is expired (Logto's password expiration):
+ * the mock checks no passwords, but the new one has to be entered, so the flow can be tested.
+ * Posts the sign-in form again, with `new_password`.
+ */
+export function newPasswordPage({ fields, error }: { fields: [string, string][]; error?: string }) {
+	const hidden = fields
+		.filter(([name]) => name !== 'new_password')
+		.map(([name, value]) => `<input type="hidden" name="${escapeHtml(name)}" value="${escapeHtml(value)}">`)
+		.join('\n');
+	return layout(
+		'Set a new password – oidc-mock',
+		`<h1>Set a new password</h1>
+<p class="meta">The password of this account has expired. Choose a new one to continue.</p>
+${error ? `<div class="error">${escapeHtml(error)}</div>` : ''}
+<form method="post">
+	${hidden}
+	<label for="new_password">New password</label>
+	<input type="password" id="new_password" name="new_password" autocomplete="new-password" required>
+	<button type="submit" class="primary">Continue</button>
+</form>`
+	);
 }

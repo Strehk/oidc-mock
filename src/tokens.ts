@@ -19,6 +19,8 @@ const typ: Record<TokenKind, string> = {
 /** What an authorization code and a refresh token carry, so both can be turned into tokens. */
 export type Grant = {
 	sub: string;
+	/** The account's session at the mock: revoking it ends the refresh token. */
+	sid?: string;
 	claims: Record<string, unknown>;
 	/** Came from a user in the YAML: re-read the claims from there on refresh. */
 	preset: boolean;

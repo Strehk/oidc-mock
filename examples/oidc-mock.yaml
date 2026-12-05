@@ -49,6 +49,11 @@ users:
       preferred_username: max
       locale: en
       roles: []
+    # The account at the provider, for the Logto-style Management API (in memory, see the README)
+    account:
+      mfa:
+        - { type: WebAuthn, name: MacBook }
+        - { type: BackupCode }
 
   - sub: no-email
     label: Without email

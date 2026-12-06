@@ -16,6 +16,41 @@ const duration = z.union([
 		})
 ]);
 
+/** A second factor as Logto's Management API lists it (`GET /api/users/{id}/mfa-verifications`). */
+const mfaSchema = z.object({
+	type: z.enum(['Totp', 'WebAuthn', 'BackupCode']),
+	/** A passkey's name, e.g. "MacBook". */
+	name: z.string().optional(),
+	/** The browser it was registered with. */
+	agent: z.string().optional(),
+	/** Backup codes not yet used. Default 10. */
+	remain_codes: z.number().int().nonnegative().optional()
+});
+
+/**
+ * The account behind a user at the provider, for apps that manage it through the Management API.
+ * Kept in memory once first read: changes made through the API (a suspension, a deleted passkey)
+ * last until the mock restarts, and edits to this block apply only after a restart.
+ */
+const accountSchema = z.object({
+	/** Defaults to the `preferred_username` or `username` claim. */
+	username: z.string().optional(),
+	/** Whether the account has a password. The mock never checks one. */
+	password: z.boolean().default(true),
+	/** Asks for a new password at the next sign-in, like Logto's password expiration. */
+	password_expired: z.boolean().default(false),
+	/** Refuses sign-in and refresh. */
+	suspended: z.boolean().default(false),
+	mfa: z.array(mfaSchema).default([]),
+	/** Linked social logins by connector target, e.g. `google: { user_id: '1234' }`. */
+	identities: z
+		.record(
+			z.string(),
+			z.object({ user_id: z.string(), details: z.record(z.string(), z.unknown()).default({}) })
+		)
+		.default({})
+});
+
 const userSchema = z.object({
 	/** The `sub` claim. Stable, so the app sees the same account on every login. */
 	sub: z.string().min(1),
@@ -24,7 +59,9 @@ const userSchema = z.object({
 	/** Second line on the button, e.g. what this user is meant to test. */
 	description: z.string().optional(),
 	/** Everything that ends up in the id token, the access token and userinfo. */
-	claims: z.record(z.string(), z.unknown()).default({})
+	claims: z.record(z.string(), z.unknown()).default({}),
+	/** The account at the provider, see `accountSchema`. Every user has one; this only seeds it. */
+	account: accountSchema.prefault({})
 });
 
 const clientSchema = z.object({
@@ -58,12 +95,18 @@ const configSchema = z.object({
 			refresh_token_ttl: duration.default(30 * 86400)
 		})
 		.prefault({}),
+	/**
+	 * Logto answers `PATCH /api/users/{id}/password/expiration` only when its sign-in experience has
+	 * a password expiration policy. `false` makes the mock refuse it the same way.
+	 */
+	password_expiration_policy: z.boolean().default(true),
 	/** Show the free-form “custom claims” box on the login page. */
 	custom_login: z.boolean().default(true),
 	users: z.array(userSchema).default([])
 });
 
 export type MockUser = z.infer<typeof userSchema>;
+export type MockAccount = z.infer<typeof accountSchema>;
 export type MockClient = z.infer<typeof clientSchema>;
 export type MockConfig = z.infer<typeof configSchema> & {
 	/** Absolute path of the YAML file, if the config came from one. */

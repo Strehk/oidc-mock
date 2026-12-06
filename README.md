@@ -43,6 +43,7 @@ oidc-mock is a small Node package instead:
 - [Why a Vite plugin: `--host`, phones and HTTPS](#why-a-vite-plugin---host-phones-and-https)
 - [Recipes](#recipes)
 - [Endpoints](#endpoints)
+- [Account management (Logto Management API)](#account-management-logto-management-api)
 - [Programmatic use and tests](#programmatic-use-and-tests)
 - [Compared to other mocks](#compared-to-other-mocks)
 - [Development](#development)
@@ -135,6 +136,9 @@ tokens:                                 # seconds, or 30s / 15m / 1h / 30d
 # The “custom claims” box on the login page.
 custom_login: true
 
+# Logto refuses to expire passwords unless its sign-in experience has an expiration policy.
+password_expiration_policy: true
+
 users:
   - sub: admin                          # required, unique, becomes the `sub` claim
     label: Admin                        # button text; default: name, then email, then sub
@@ -145,6 +149,8 @@ users:
       given_name: Ada
       family_name: Admin
       roles: [admin]
+    account:                            # optional: the account at the provider, see below
+      mfa: [{ type: WebAuthn, name: MacBook }, { type: BackupCode }]
 ```
 
 What to know about claims:
@@ -321,6 +327,7 @@ Outside the issuer, on the back channel only (standalone server or the plugin's 
 | Path                       | Supports                                                                                           |
 | -------------------------- | -------------------------------------------------------------------------------------------------- |
 | `/api/subject-tokens`      | Logto's Management API endpoint for impersonation, see [below](#impersonation-via-token-exchange) |
+| `/api/users/…`, `/api/logs` | Logto's account management, see [below](#account-management-logto-management-api)               |
 
 The path follows Logto's layout: the issuer minus a trailing `/oidc`, plus `/api`.
 
@@ -345,6 +352,56 @@ The issued access token carries the user's claims from the YAML, read at exchang
 that is not in the YAML works too – for users that exist only in your app's database – but its
 token carries only the `sub`. Any access or id token from the mock is accepted as `subject_token`
 as well, for plain delegation.
+
+## Account management (Logto Management API)
+
+For apps that manage accounts at Logto – reset a password, remove a passkey, suspend someone –
+the mock keeps an account per user and serves the matching part of Logto's Management API on the
+back channel, with Logto's response shapes and error codes. Every call needs a bearer token from
+the mock (`client_credentials` at `/token`).
+
+| Endpoint                                                       | Does                                                                              |
+| -------------------------------------------------------------- | --------------------------------------------------------------------------------- |
+| `GET /api/users/{id}`, `GET /api/users/{id}/has-password`      | the account; `404` with `entity.not_exists_with_id` for an unknown user          |
+| `PATCH /api/users/{id}/password`                               | sets a password (none is checked) and ends its expiry                             |
+| `PATCH /api/users/{id}/password/expiration`                    | `{ isExpired }`; `400` while `password_expiration_policy` is `false`              |
+| `PATCH /api/users/{id}/is-suspended`                           | `{ isSuspended }`; suspending ends every session                                  |
+| `GET` / `DELETE /api/users/{id}/mfa-verifications[/{id}]`      | the second factors                                                                |
+| `DELETE /api/users/{id}/identities/{target}`                   | unlinks a social login                                                            |
+| `GET` / `DELETE /api/users/{id}/sessions[/{sessionId}]`        | the sessions; a revoked session's refresh tokens stop working                     |
+| `GET /api/logs?userId=…&page=…&page_size=…`                    | the sign-in log, newest first, `Total-Number` header                              |
+| `GET /api/sign-in-exp`                                         | only `passwordExpiration`, following `password_expiration_policy`                 |
+
+Signing in follows the account: a suspended account is refused (and logged as a failed sign-in),
+and an expired password shows a “Set a new password” page before the redirect. So does an
+authorization request with Logto's `first_screen=reset_password` (its forgot-password flow,
+without the verification code), logged as `Interaction.ForgotPassword.Submit`. Each sign-in
+starts a session and is logged with the browser's user agent.
+
+The `account` block of a user seeds it:
+
+```yaml
+users:
+  - sub: alice
+    claims: { email: alice@example.org, preferred_username: alice }
+    account:
+      username: alice                   # default: preferred_username or username claim
+      password: true                    # whether there is one (default true)
+      password_expired: false           # ask for a new one at the next sign-in
+      suspended: false
+      mfa:                              # Totp, WebAuthn (passkeys) or BackupCode
+        - { type: WebAuthn, name: MacBook, agent: Safari }
+        - { type: Totp }
+        - { type: BackupCode, remain_codes: 7 }
+      identities:                       # linked social logins by connector target
+        google: { user_id: '1234567890' }
+```
+
+Accounts live in memory: changes through the API last until the mock restarts, and an edited
+`account` block applies after a restart. Users who sign in with custom claims get a blank account.
+A second process sharing the port (see `attachToRunning`) keeps its own accounts for the login
+page, so suspensions and expired passwords set through the API apply to logins in the process
+that owns the port.
 
 ## Programmatic use and tests
 
